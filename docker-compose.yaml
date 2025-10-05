@@ -1,0 +1,79 @@
+
+services:
+
+  # 1. MySQL Database Service (for dev parity with prod)
+  db:
+    image: mysql:8.0
+    restart: always
+    environment:
+      # NOTE: These credentials MUST match the hardcoded values in the Terraform RDS resource 
+      MYSQL_ROOT_PASSWORD: my-root-secret
+      MYSQL_DATABASE: app_db
+      MYSQL_USER: app_user
+      MYSQL_PASSWORD: app_password
+    volumes:
+      - db_data:/var/lib/mysql
+    ports:
+      - "3306:3306"
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "app_user", "-papp_password"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+
+  # 2. Backend Service (PHP/Swoole)
+
+  backend:
+    build:
+      context: ./packages/backend
+      dockerfile: Dockerfile
+      # IMPORTANT: Use the 'development' target for local dev tools and volumes
+      target: development 
+    volumes:
+      # Mount application code (excluding vendor)
+      - ./packages/backend:/app
+      # CRITICAL FIX 1: Explicitly exclude the vendor directory from the host mount. 
+      # This ensures the container creates and uses its own vendor folder.
+      - /app/vendor 
+    
+    # CRITICAL FIX 2: Guaranteed multi-step command. 
+    # It forces `composer install` to run (and write to the isolated /app/vendor)
+    # before immediately executing the server.
+    command: sh -c "composer install --ignore-platform-reqs && php bin/server.php"
+
+    environment:
+      # Match DB settings for local connection
+      DB_HOST: db
+      DB_USER: app_user
+      DB_PASS: app_password
+      DB_NAME: app_db
+      APP_PORT: 8080
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+
+  # 3. Frontend Service (Nuxt 4)
+
+  frontend:
+    build:
+      context: ./packages/frontend
+      dockerfile: Dockerfile
+      # IMPORTANT: Use the 'development' target for local dev tools and volumes
+      target: development
+    volumes:
+      - ./packages/frontend:/app
+      - /app/node_modules # Prevents host node_modules pollution, uses the container's version
+    command: pnpm exec nuxt dev --host 0.0.0.0
+    environment:
+      NUXT_PUBLIC_API_BASE: http://backend:8080
+      NUXT_PUBLIC_API_ENVIRONMENT: dev
+    depends_on:
+      - backend
+    ports:
+      - "3000:3000"
+
+volumes:
+  db_data: {}

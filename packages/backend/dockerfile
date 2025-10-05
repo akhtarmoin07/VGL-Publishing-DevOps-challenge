@@ -1,0 +1,84 @@
+# ==========================================================
+# Stage 0: Development Stage (NEW ADDITION)
+# Used specifically for local docker-compose development.
+# Includes development tools and full dependencies.
+# ==========================================================
+FROM php:8.2-cli-alpine AS development 
+# NOTE: This stage requires composer to be installed and run locally or via the build process.
+
+WORKDIR /app
+
+# Install git and other tools needed for Composer, dev, and extensions
+RUN apk add --no-cache \
+    git \
+    $PHPIZE_DEPS \
+    autoconf \
+    mysql-client \
+    mysql-dev \
+    brotli-dev \
+    # Install Composer
+    && curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer
+
+# Install required PHP extensions
+RUN docker-php-ext-install pdo pdo_mysql
+
+# Install Swoole
+RUN pecl install swoole \
+    && docker-php-ext-enable swoole
+
+# The local code will be mounted over /app by docker-compose,
+# so we don't need to copy the source code here.
+# ==========================================================
+
+# Stage 1: Build Stage (Installs Dependencies)
+FROM php:8.2-cli-alpine as builder
+
+WORKDIR /app
+
+# Install system dependencies required by PHP extensions (e.g., MySQL client)
+RUN apk add --no-cache \
+    $PHPIZE_DEPS \
+    autoconf \
+    mysql-client \
+    mysql-dev
+
+# Install required PHP extensions
+RUN docker-php-ext-install pdo pdo_mysql
+
+# Install Swoole (essential for the application)
+RUN pecl install swoole \
+    && docker-php-ext-enable swoole
+
+# Copy composer files and install dependencies
+COPY composer.* ./
+RUN composer install --no-dev --optimize-autoloader
+
+# Copy application files (after dependencies to maximize layer cache)
+COPY . /app
+
+
+# Stage 2: Production Final Image
+
+FROM php:8.2-cli-alpine
+
+WORKDIR /app
+
+# Install system dependencies needed for the runtime environment
+RUN apk add --no-cache mysql-client
+
+# Reinstall Swoole and other necessary extensions
+RUN pecl install swoole \
+    && docker-php-ext-enable swoole \
+    && docker-php-ext-install pdo pdo_mysql
+
+# Copy application files and vendor directory from the builder stage
+COPY --from=builder /app /app
+
+# Ensure correct permissions for the application user
+RUN chown -R www-data:www-data /app && chmod -R 755 /app
+
+# Expose the port Swoole listens on
+EXPOSE 8080
+
+# Default command to run the Swoole HTTP server
+CMD ["php", "swoole/start.php"]

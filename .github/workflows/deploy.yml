@@ -1,0 +1,79 @@
+name: Continuous Integration & Deployment (CI/CD)
+
+# Run on push to the main branch
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+env:
+  AWS_REGION: eu-central-1
+  ECR_REGISTRY: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ env.AWS_REGION }}.amazonaws.com
+  BACKEND_REPO: vgl-challenge-backend
+  FRONTEND_REPO: vgl-challenge-frontend
+  # The tag is the short SHA for immutability
+  IMAGE_TAG: ${{ github.sha }}
+
+jobs:
+  build_test_and_deploy:
+    runs-on: ubuntu-latest
+    
+    # Configure permissions for OIDC provider (recommended)
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_OIDC_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+     
+      # 1. Build and Push Backend Image (PHP/Swoole)
+      - name: Build, tag, and push backend image
+        working-directory: ./packages/backend
+        run: |
+          # Build
+          docker build -t $ECR_REGISTRY/$BACKEND_REPO:$IMAGE_TAG .
+          # Push to ECR
+          docker push $ECR_REGISTRY/$BACKEND_REPO:$IMAGE_TAG
+
+      # 2. Build and Push Frontend Image (Nuxt 4)
+      - name: Build, tag, and push frontend image
+        working-directory: ./packages/frontend
+        run: |
+          # Build
+          docker build -t $ECR_REGISTRY/$FRONTEND_REPO:$IMAGE_TAG .
+          # Push to ECR
+          docker push $ECR_REGISTRY/$FRONTEND_REPO:$IMAGE_TAG
+
+      # 3. Deployment using Terraform (Infrastructure as Code)
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+
+      - name: Terraform Init (Prepare backend state)
+        run: terraform init
+        working-directory: ./terraform
+        # NOTE: Assumes an S3 bucket is set up as the Terraform remote backend
+
+      - name: Terraform Validate
+        run: terraform validate
+        working-directory: ./terraform
+
+      - name: Terraform Apply (Deploy to AWS ECS Fargate)
+        run: |
+          terraform apply -auto-approve \
+            -var "backend_image_tag=$ECR_REGISTRY/$BACKEND_REPO:$IMAGE_TAG" \
+            -var "frontend_image_tag=$ECR_REGISTRY/$FRONTEND_REPO:$IMAGE_TAG"
+        working-directory: ./terraform

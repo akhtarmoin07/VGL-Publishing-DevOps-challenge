@@ -1,0 +1,10 @@
+# Ignore files and directories that are not needed in the build context
+.git
+.gitignore
+.svn
+.vscode
+node_modules
+tests
+var/
+sqlite.db
+*.log
